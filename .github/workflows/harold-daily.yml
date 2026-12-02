@@ -84,57 +84,19 @@ jobs:
         env:
           SCHEDULE: ${{ github.event.schedule }}
         run: |
-          # GitHub's cron delay has been observed anywhere from a few minutes to
-          # 70+ minutes. A wall-clock "is it currently hour 9/12/15/18" check
-          # breaks once the delay crosses an hour boundary — a noon-slot run
-          # landing at 1:17pm reads as "not a slot" and self-skips (this is what
-          # happened to one noon post). Fixed by keying off WHICH cron string
-          # fired (github.event.schedule) — that encodes the intended slot
-          # regardless of how late the run executes — and checking the CURRENT
-          # DST offset to pick the active CDT/CST twin, since DST only flips
-          # twice a year and can't be thrown off by a same-day delay.
+          # Keys off WHICH cron string fired (github.event.schedule), not the
+          # wall clock, and uses the CURRENT DST offset to run only the active
+          # CDT/CST twin of each slot, so a late run still knows its slot.
           #
-          # CONFIRMED 2026-07-17: that "regardless of delay" guard has no upper
-          # bound, and GitHub's scheduler can delay a LOT more than 70 minutes —
-          # run 29563273381 fired schedule "7 23 * * *" (intended 23:07 UTC /
-          # 6:07pm CDT) at 07:30:04 UTC the next calendar day, 8h23m late, and
-          # posted live at 2:30am CDT. Fixed by ALSO capping staleness: compute
-          # minutes elapsed since this schedule string's actual intended UTC
-          # trigger time and skip if it's beyond a generous margin over the
-          # worst *legitimate* delay seen (70min) — comfortably below an 8-hour
-          # misfire. A skip here is covered by the repository_dispatch backstop
-          # (fires at the exact intended time on an independent clock) or a
-          # manual catch-up dispatch.
-          #
-          # RAISED 2026-09-17: the 150m cap itself became the problem — GitHub's
-          # scheduler delay has degraded further than the 70min worst-case this
-          # cap was calibrated against. All three real slots that day (9am/12pm/
-          # 3pm CDT) arrived 160-250m late and got thrown out by the guard,
-          # producing a ~23-hour real outage with the job showing "success" the
-          # whole time (skipped, not failed -- easy to miss). Also confirmed:
-          # the repository_dispatch backstop referenced above has never actually
-          # fired even once in this repo's history -- the external cron service
-          # it depends on was never set up, so in practice it provides NO
-          # protection today, despite existing in code. Until that's actually
-          # wired up, this cap is the only thing standing between "GitHub is
-          # slow" and "dark day" -- raised to 300m (still well below the 503m/
-          # 8h23m catastrophic case above) to buy headroom against further
-          # scheduler degradation without reintroducing the 2:30am bug.
-          #
-          # RAISED AGAIN 2026-11-19: same failure, third time. Delays observed
-          # over 11/16-11/19 2026: 321m, 426m, 427m, 445m -- all past the 300m
-          # cap, so EVERY firing in that window was correctly-but-uselessly
-          # rejected, producing a ~3-day real outage (last live post
-          # 2026-11-16T00:55:39Z) that again showed "success" the whole time.
-          # Raised to 480m -- covers the worst delay seen (445m) with 35m to
-          # spare, while staying 23m below the original 503m catastrophic case,
-          # which still correctly skips (verified by simulation before
-          # shipping, same as the 09-17 fix). That margin is uncomfortably
-          # tight and getting tighter each time this recurs -- see
-          # INCIDENTS.md: the real fix is the repository_dispatch backstop
-          # finally getting wired to an actual external cron service, not
-          # another cap increase next time GitHub's scheduler degrades further.
-          MAX_STALE_MINUTES=480
+          # CHANGED 2026-12-02 (Joe): every scheduled run now posts, however late.
+          # The old staleness cap (150m, then 300m, then 480m) kept skipping real
+          # slots once GitHub's scheduler delays grew past it -- Nov 30 to Dec 2
+          # runs arrived 948-1314m late and every one was skipped while showing
+          # "success". Joe's rule: no lateness cap; a late slot still posts.
+          # Duplicates are prevented in run.js instead: the 60-minute cooldown
+          # and a cap of 4 posts per America/Chicago day (5 with the make-up
+          # slot). Each run checks out the branch head, so it reads the latest
+          # posted.json and takes the next unposted story. See INCIDENTS.md.
           OFFSET="$(TZ=America/Chicago date +%z)"   # -0500 (CDT) or -0600 (CST)
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -172,18 +134,17 @@ jobs:
                 STALE_SECONDS=$(( STALE_SECONDS + 86400 ))
               fi
               STALE_MINUTES=$(( STALE_SECONDS / 60 ))
-              if [ "$STALE_MINUTES" -le "$MAX_STALE_MINUTES" ]; then
-                echo "run=true" >> "$GITHUB_OUTPUT"
-                echo "Schedule '$SCHEDULE' matches current DST offset ($OFFSET), ${STALE_MINUTES}m late (<= ${MAX_STALE_MINUTES}m cap) — running."
-              else
-                echo "run=false" >> "$GITHUB_OUTPUT"
-                echo "Schedule '$SCHEDULE' matches DST offset ($OFFSET) but is ${STALE_MINUTES}m late (> ${MAX_STALE_MINUTES}m cap) — GitHub's scheduler badly delayed this firing; skipping rather than post at the wrong real-world time."
-              fi
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              echo "Schedule '$SCHEDULE' matches current DST offset ($OFFSET), ${STALE_MINUTES}m late -- running (no lateness cap; run.js cooldown and daily cap prevent duplicates)."
             fi
           fi
 
       - uses: actions/checkout@v4
         if: steps.guard.outputs.run == 'true'
+        with:
+          # Branch head, not the triggering commit: a run that waited in the
+          # queue must see the ledger commit of the run before it.
+          ref: ${{ github.event.repository.default_branch }}
 
       - uses: actions/setup-node@v4
         if: steps.guard.outputs.run == 'true'
@@ -260,4 +221,5 @@ jobs:
           git config user.email "harold-bot@users.noreply.github.com"
           git add data/posted.json
           git commit -m "Harold: ledger update after live post [skip ci]"
-          git push
+          git pull --rebase origin "${{ github.event.repository.default_branch }}"
+          git push origin "HEAD:${{ github.event.repository.default_branch }}"

@@ -74,6 +74,18 @@ async function postsYesterday(ledgerPath, now = new Date()) {
   return (ledger.posted || []).filter((p) => p.postedAt && chicagoDate(new Date(p.postedAt)) === yesterday).length;
 }
 
+/** How many ledger posts landed on today's America/Chicago calendar date. */
+async function postsToday(ledgerPath, now = new Date()) {
+  let ledger;
+  try {
+    ledger = JSON.parse(await readFile(ledgerPath, "utf8"));
+  } catch {
+    return 0;
+  }
+  const today = chicagoDate(now);
+  return (ledger.posted || []).filter((p) => p.postedAt && chicagoDate(new Date(p.postedAt)) === today).length;
+}
+
 export async function main(argv = process.argv.slice(2)) {
   const { dryRun } = parseArgs(argv);
   console.log(`[run] mode: ${dryRun ? "DRY-RUN (no posting)" : "LIVE"}`);
@@ -88,6 +100,21 @@ export async function main(argv = process.argv.slice(2)) {
       return { status: "makeup-not-needed", count };
     }
     console.log(`[run] make-up slot: yesterday had only ${count}/${POSTS_PER_DAY} posts — posting a make-up.`);
+  }
+
+  // Daily cap (live only), added 2 Dec 2026 when Joe removed the workflow's
+  // lateness cap so every scheduled run posts however late GitHub starts it.
+  // Late scheduled runs plus the repository_dispatch backup clock could
+  // otherwise put out ~8 posts a day; this keeps it at 4 per America/Chicago
+  // day (5 when the make-up slot is making up a short yesterday).
+  if (!dryRun) {
+    const isMakeup = (process.env.HAROLD_MAKEUP || "").trim().toLowerCase() === "true";
+    const cap = POSTS_PER_DAY + (isMakeup ? 1 : 0);
+    const today = await postsToday(DEFAULT_LEDGER);
+    if (today >= cap) {
+      console.log(`[run] daily cap: ${today} posts already today (cap ${cap}) — skipping.`);
+      return { status: "daily-cap-skip", today };
+    }
   }
 
   // Cooldown guard (live only): if something posted very recently, this is

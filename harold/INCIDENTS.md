@@ -218,6 +218,29 @@ so a staleness-cap mismatch is caught in hours, not days, the next time the cap 
 
 ---
 
+## 2026-11-30 → 2026-12-02 — fourth staleness-cap outage; cap removed
+
+**Impact:** no posts from 2026-11-30T08:02Z (2:02am CT) until a manual backup-trigger post at
+2026-12-02T16:28Z (10:28am CT). About two and a half dark days.
+**Root cause:** GitHub's scheduler started every real slot 948–1314m late (e.g. run 46685012451,
+schedule '7 0 * * *', 948m; run 46886993097, '7 15 * * *', 1314m), past the 480m cap, so each was
+skipped while reporting success. Same failure as the 11/16–11/19 entry. The repository_dispatch
+backstop had still never been wired to a clock.
+**Why it went unnoticed:** still no alert on consecutive skips; spotted from the Instagram feed.
+**Fix:** 12/2, at Joe's go, two harold-post-slot repository_dispatch posts (10:28am, 12:12pm CT).
+Gideon's backup clock (a routine firing harold-post-slot at 9am, noon, 3pm and 6pm CT) started the
+same day. Then, per Joe ("everything posts"), the lateness cap was removed: every scheduled run on
+the active DST twin now posts however late. To stop doubles, run.js caps live posts at 4 per
+America/Chicago day (5 on a make-up), on top of the 60m cooldown; the workflow checks out the
+branch head so a queued run reads the latest ledger, and rebases before pushing the ledger.
+**Follow-up shipped:** none yet for the consecutive-skip alert.
+**Prediction for next time:** with no lateness cap, late GitHub runs will mostly land overnight
+or early morning CT and use up some of the day's 4 posts before the daytime backup-clock slots.
+Watch the first week's post times; if too many land overnight, the next change is to let the
+backup clock own the slots and have late scheduled runs only fill a shortfall.
+
+---
+
 ## Template for the next entry
 
 ```
