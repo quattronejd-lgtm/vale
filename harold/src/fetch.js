@@ -21,7 +21,11 @@ export const DEFAULT_FEED =
 export const DEFAULT_LEDGER = path.resolve(__dirname, "../data/posted.json");
 
 const parser = new Parser({
-  headers: { "User-Agent": "HaroldBot/0.1 (+GNN Instagram pipeline)" },
+  headers: {
+    "User-Agent": "HaroldBot/0.1 (+GNN Instagram pipeline)",
+    "Cache-Control": "no-cache",
+    Pragma: "no-cache",
+  },
   customFields: {
     item: [
       ["media:content", "mediaContent", { keepArray: true }],
@@ -156,6 +160,68 @@ export async function markPosted(entry, ledgerPath = DEFAULT_LEDGER) {
   await writeFile(ledgerPath, JSON.stringify(led, null, 2) + "\n");
 }
 
+// GNN's feed sometimes serves an old cached copy: from 3 to 8 Dec 2026 about
+// half of Harold's runs got a copy frozen at 26 Nov, found nothing new and
+// posted nothing. So ask for an uncached copy (a throwaway query string plus
+// no-cache headers), retry when the newest item still looks stale, keep the
+// freshest copy seen, and try the plain address last so a site that rejects
+// the query string can never leave Harold worse off than before.
+const STALE_FEED_HOURS = Number(process.env.HAROLD_STALE_FEED_HOURS || 36);
+const FEED_RETRY_WAIT_MS = Number(process.env.HAROLD_FEED_RETRY_WAIT_MS ?? 5000);
+
+function cacheBusted(url, attempt) {
+  try {
+    const u = new URL(url);
+    u.searchParams.set("harold", `${Date.now()}${attempt}`);
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
+
+function newestItemTime(feed) {
+  let newest = 0;
+  for (const item of feed?.items || []) {
+    const t = Date.parse(item.isoDate || item.pubDate || "");
+    if (Number.isFinite(t) && t > newest) newest = t;
+  }
+  return newest;
+}
+
+export async function loadFreshFeed(feedUrl = DEFAULT_FEED) {
+  const urls = [cacheBusted(feedUrl, 1), cacheBusted(feedUrl, 2), feedUrl];
+  let best = null;
+  let lastErr = null;
+  for (let i = 0; i < urls.length; i++) {
+    if (i > 0 && FEED_RETRY_WAIT_MS > 0) {
+      await new Promise((r) => setTimeout(r, FEED_RETRY_WAIT_MS));
+    }
+    let feed;
+    try {
+      feed = await parser.parseURL(urls[i]);
+    } catch (err) {
+      lastErr = err;
+      console.log(`[fetch] feed attempt ${i + 1}/${urls.length} failed: ${err.message}`);
+      continue;
+    }
+    const newest = newestItemTime(feed);
+    const ageHours = newest ? (Date.now() - newest) / 3_600_000 : Infinity;
+    console.log(
+      `[fetch] feed attempt ${i + 1}/${urls.length}: ${(feed.items || []).length} items, newest ` +
+        `${newest ? new Date(newest).toISOString() : "unknown"} (${ageHours.toFixed(1)}h old)`,
+    );
+    if (!best || newest > best.newest) best = { feed, newest, ageHours };
+    if (ageHours <= STALE_FEED_HOURS) break;
+  }
+  if (!best) throw lastErr || new Error("feed could not be loaded");
+  if (best.ageHours > STALE_FEED_HOURS) {
+    console.log(
+      `[fetch] WARNING: freshest feed copy is ${best.ageHours.toFixed(1)}h old — GNN may be serving a stale cached feed.`,
+    );
+  }
+  return best.feed;
+}
+
 /**
  * Fetch newest unposted articles.
  * @returns {Promise<Array<{title,link,heroImage,excerpt,guid}>>}
@@ -165,7 +231,7 @@ export async function fetchArticles({
   limit = 5,
   ledgerPath = DEFAULT_LEDGER,
 } = {}) {
-  const feed = await parser.parseURL(feedUrl);
+  const feed = await loadFreshFeed(feedUrl);
   const led = await readLedger(ledgerPath);
   const postedLinks = new Set(led.posted.map((p) => p.link));
 

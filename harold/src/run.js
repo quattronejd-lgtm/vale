@@ -106,10 +106,12 @@ export async function main(argv = process.argv.slice(2)) {
   // lateness cap so every scheduled run posts however late GitHub starts it.
   // Late scheduled runs plus the repository_dispatch backup clock could
   // otherwise put out ~8 posts a day; this keeps it at 4 per America/Chicago
-  // day (5 when the make-up slot is making up a short yesterday).
+  // day, or 5 on the day after a short day. (Until 8 Dec 2026 only the
+  // make-up run itself got the 5th place, so a later run found the day full
+  // and a regular slot went missing, as on 3 Dec.)
   if (!dryRun) {
-    const isMakeup = (process.env.HAROLD_MAKEUP || "").trim().toLowerCase() === "true";
-    const cap = POSTS_PER_DAY + (isMakeup ? 1 : 0);
+    const shortYesterday = (await postsYesterday(DEFAULT_LEDGER)) < POSTS_PER_DAY;
+    const cap = POSTS_PER_DAY + (shortYesterday ? 1 : 0);
     const today = await postsToday(DEFAULT_LEDGER);
     if (today >= cap) {
       console.log(`[run] daily cap: ${today} posts already today (cap ${cap}) — skipping.`);

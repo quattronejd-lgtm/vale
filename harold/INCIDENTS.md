@@ -257,3 +257,9 @@ backup clock own the slots and have late scheduled runs only fill a shortfall.
 **Prediction for next time:** <per HAROLD.md's own rule — a prediction
   written before the next result is what makes the loop worth running>
 ```
+
+## 2026-12-03 → 2026-12-08 — GNN feed serving a stale cached copy
+
+- **Symptom:** posts per day fell to 2, 3, 1, then 0 (Dec 8). Runs succeeded but logged `[run] no unposted articles — nothing to do.`
+- **Cause:** goodnewsnetwork.org/feed/ intermittently returned an old copy frozen at 26 Nov 2026 (newest "Good News in History, November 26"). 11 of the 20 fetching runs from Dec 3 to Dec 8 got it, including all five on Dec 8, so Dec 7's stories never reached Harold. Meta tokens were valid throughout (never expire, no publish errors).
+- **Fix (Dec 8, Joe approved):** `fetch.js` now requests the feed with no-cache headers and a throwaway `?harold=` query, retries up to 3 times (plain address last) when the newest item is over 36h old, keeps the freshest copy and logs each attempt's newest item. Same push: the daily cap is 5 on the day after a short day, so a make-up post no longer bumps a regular slot (as on Dec 3).
